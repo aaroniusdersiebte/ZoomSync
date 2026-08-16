@@ -346,13 +346,37 @@ void add_zoom_config_group(obs_properties_t *props, const std::string &prefix, c
 	obs_properties_add_group(props, (prefix + "group").c_str(), group_label, OBS_GROUP_NORMAL, group);
 }
 
+bool stage_count_modified(obs_properties_t *props, obs_property_t *property, obs_data_t *settings)
+{
+	UNUSED_PARAMETER(property);
+	int count = (int)obs_data_get_int(settings, "stage_count");
+	for (int i = 2; i <= 8; i++) {
+		std::string group_name = "stage_" + std::to_string(i) + "_group";
+		obs_property_set_visible(obs_properties_get(props, group_name.c_str()), i <= count);
+	}
+	return true;
+}
+
 obs_properties_t *zoom_filter_get_properties(void *data_ptr)
 {
-	UNUSED_PARAMETER(data_ptr);
+	auto *data = static_cast<zoom_filter_data *>(data_ptr);
 	obs_properties_t *props = obs_properties_create();
 
 	add_zoom_config_group(props, "idle_", obs_module_text("Zoom.Group.Idle"), false, true);
-	add_zoom_config_group(props, "stage_1_", obs_module_text("Zoom.Group.Stage1"), true, true);
+
+	obs_property_t *count =
+		obs_properties_add_int_slider(props, "stage_count", obs_module_text("Zoom.StageCount"), 1, 8, 1);
+	obs_property_set_modified_callback(count, stage_count_modified);
+
+	static const char *stage_labels[8] = {
+		"Zoom.Group.Stage1", "Zoom.Group.Stage2", "Zoom.Group.Stage3", "Zoom.Group.Stage4",
+		"Zoom.Group.Stage5", "Zoom.Group.Stage6", "Zoom.Group.Stage7", "Zoom.Group.Stage8",
+	};
+	for (int i = 1; i <= 8; i++) {
+		std::string prefix = "stage_" + std::to_string(i) + "_";
+		add_zoom_config_group(props, prefix, obs_module_text(stage_labels[i - 1]), true, true);
+		obs_property_set_visible(obs_properties_get(props, (prefix + "group").c_str()), i <= data->stage_count);
+	}
 
 	obs_property_t *easing_in = obs_properties_add_list(props, "easing_in", obs_module_text("Zoom.EasingIn"),
 							     OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_INT);
