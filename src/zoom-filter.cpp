@@ -63,12 +63,33 @@ void maybe_run_face_detection(zoom_filter_data *data)
 	if (!data->detect_texrender || data->detect_width != dw || data->detect_height != dh) {
 		if (data->detect_texrender)
 			gs_texrender_destroy(data->detect_texrender);
-		if (data->detect_stagesurface)
-			gs_stagesurface_destroy(data->detect_stagesurface);
+		for (int i = 0; i < 2; i++) {
+			if (data->detect_stagesurface[i])
+				gs_stagesurface_destroy(data->detect_stagesurface[i]);
+			data->detect_stagesurface[i] = gs_stagesurface_create(dw, dh, GS_BGRA);
+			data->detect_stage_pending[i] = false;
+		}
 		data->detect_texrender = gs_texrender_create(GS_BGRA, GS_ZS_NONE);
-		data->detect_stagesurface = gs_stagesurface_create(dw, dh, GS_BGRA);
 		data->detect_width = dw;
 		data->detect_height = dh;
+	}
+
+	/* Read back whichever surface was staged on the previous cycle first -
+	 * by now the GPU copy is guaranteed complete, so gs_stagesurface_map()
+	 * here won't stall the render thread waiting on the GPU. */
+	int prev_index = 1 - data->detect_stage_index;
+	if (data->detect_stage_pending[prev_index]) {
+		uint8_t *mapped_data;
+		uint32_t linesize;
+		if (gs_stagesurface_map(data->detect_stagesurface[prev_index], &mapped_data, &linesize)) {
+			std::vector<uint8_t> buffer(size_t(dw) * dh * 4);
+			for (uint32_t y = 0; y < dh; y++)
+				memcpy(buffer.data() + size_t(y) * dw * 4, mapped_data + size_t(y) * linesize,
+				       size_t(dw) * 4);
+			gs_stagesurface_unmap(data->detect_stagesurface[prev_index]);
+			data->tracker->submit_frame(std::move(buffer), int(dw), int(dh));
+		}
+		data->detect_stage_pending[prev_index] = false;
 	}
 
 	gs_texrender_reset(data->detect_texrender);
@@ -82,17 +103,10 @@ void maybe_run_face_detection(zoom_filter_data *data)
 	obs_source_video_render(target);
 	gs_texrender_end(data->detect_texrender);
 
-	gs_stage_texture(data->detect_stagesurface, gs_texrender_get_texture(data->detect_texrender));
-
-	uint8_t *mapped_data;
-	uint32_t linesize;
-	if (gs_stagesurface_map(data->detect_stagesurface, &mapped_data, &linesize)) {
-		std::vector<uint8_t> buffer(size_t(dw) * dh * 4);
-		for (uint32_t y = 0; y < dh; y++)
-			memcpy(buffer.data() + size_t(y) * dw * 4, mapped_data + size_t(y) * linesize, size_t(dw) * 4);
-		gs_stagesurface_unmap(data->detect_stagesurface);
-		data->tracker->submit_frame(std::move(buffer), int(dw), int(dh));
-	}
+	gs_stage_texture(data->detect_stagesurface[data->detect_stage_index],
+			  gs_texrender_get_texture(data->detect_texrender));
+	data->detect_stage_pending[data->detect_stage_index] = true;
+	data->detect_stage_index = 1 - data->detect_stage_index;
 }
 
 void zoom_hotkey_callback(void *data_ptr, obs_hotkey_id id, obs_hotkey_t *hotkey, bool pressed)
@@ -153,8 +167,10 @@ void zoom_filter_destroy(void *data_ptr)
 	obs_enter_graphics();
 	if (data->effect)
 		gs_effect_destroy(data->effect);
-	if (data->detect_stagesurface)
-		gs_stagesurface_destroy(data->detect_stagesurface);
+	for (int i = 0; i < 2; i++) {
+		if (data->detect_stagesurface[i])
+			gs_stagesurface_destroy(data->detect_stagesurface[i]);
+	}
 	if (data->detect_texrender)
 		gs_texrender_destroy(data->detect_texrender);
 	obs_leave_graphics();
@@ -167,6 +183,7 @@ void zoom_filter_update(void *data_ptr, obs_data_t *settings)
 	auto *data = static_cast<zoom_filter_data *>(data_ptr);
 
 	data->zoom_factor = obs_data_get_double(settings, "zoom_factor");
+	data->idle_zoom_factor = obs_data_get_double(settings, "idle_zoom_factor");
 	data->duration_sec = obs_data_get_double(settings, "duration");
 	data->easing = (int)obs_data_get_int(settings, "easing");
 	data->fixed_center_x = obs_data_get_double(settings, "center_x");
@@ -190,6 +207,7 @@ void zoom_filter_update(void *data_ptr, obs_data_t *settings)
 void zoom_filter_get_defaults(obs_data_t *settings)
 {
 	obs_data_set_default_double(settings, "zoom_factor", 2.0);
+	obs_data_set_default_double(settings, "idle_zoom_factor", 1.0);
 	obs_data_set_default_double(settings, "duration", 0.5);
 	obs_data_set_default_int(settings, "easing", 1);
 	obs_data_set_default_double(settings, "center_x", 0.5);
@@ -213,7 +231,8 @@ obs_properties_t *zoom_filter_get_properties(void *data_ptr)
 	UNUSED_PARAMETER(data_ptr);
 	obs_properties_t *props = obs_properties_create();
 
-	obs_properties_add_float_slider(props, "zoom_factor", obs_module_text("Zoom.Factor"), 1.0, 5.0, 0.1);
+	obs_properties_add_float_slider(props, "idle_zoom_factor", obs_module_text("Zoom.Factor.Idle"), 1.0, 5.0, 0.1);
+	obs_properties_add_float_slider(props, "zoom_factor", obs_module_text("Zoom.Factor.Active"), 1.0, 5.0, 0.1);
 	obs_properties_add_float_slider(props, "duration", obs_module_text("Zoom.Duration"), 0.05, 3.0, 0.05);
 
 	obs_property_t *easing = obs_properties_add_list(props, "easing", obs_module_text("Zoom.Easing"),
@@ -255,7 +274,7 @@ void zoom_filter_video_tick(void *data_ptr, float seconds)
 		data->zoom_progress = std::max(0.0, data->zoom_progress - delta);
 
 	double eased = apply_easing(data->zoom_progress, data->easing);
-	data->current_zoom_factor = 1.0 + eased * (data->zoom_factor - 1.0);
+	data->current_zoom_factor = data->idle_zoom_factor + eased * (data->zoom_factor - data->idle_zoom_factor);
 
 	if (data->tracking_enabled && data->tracker) {
 		double fx, fy;

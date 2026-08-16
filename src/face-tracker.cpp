@@ -1,7 +1,10 @@
 #include "face-tracker.h"
 
 #include <util/base.h>
+#include <util/platform.h>
 #include <plugin-support.h>
+
+#include <cmath>
 
 #include <opencv2/core.hpp>
 #include <opencv2/imgproc.hpp>
@@ -39,6 +42,10 @@ void FaceTracker::set_smoothing(double smoothing)
 
 bool FaceTracker::get_center(double &cx, double &cy) const
 {
+	uint64_t last = last_detect_ns_.load();
+	if (last == 0 || os_gettime_ns() - last > kFaceLostTimeoutNs)
+		return false;
+
 	std::lock_guard<std::mutex> lock(result_mutex_);
 	if (!has_result_)
 		return false;
@@ -121,14 +128,21 @@ void FaceTracker::worker_main()
 		norm_cy = std::min(1.0, std::max(0.0, norm_cy));
 
 		std::lock_guard<std::mutex> lock(result_mutex_);
-		double alpha = smoothing_.load();
 		if (!has_result_) {
 			smoothed_cx_ = norm_cx;
 			smoothed_cy_ = norm_cy;
 			has_result_ = true;
 		} else {
+			double dx = norm_cx - smoothed_cx_;
+			double dy = norm_cy - smoothed_cy_;
+			if (std::sqrt(dx * dx + dy * dy) < kDeadZone) {
+				last_detect_ns_.store(os_gettime_ns());
+				continue;
+			}
+			double alpha = smoothing_.load();
 			smoothed_cx_ = smoothed_cx_ * alpha + norm_cx * (1.0 - alpha);
 			smoothed_cy_ = smoothed_cy_ * alpha + norm_cy * (1.0 - alpha);
 		}
+		last_detect_ns_.store(os_gettime_ns());
 	}
 }

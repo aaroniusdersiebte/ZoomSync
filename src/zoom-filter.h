@@ -14,7 +14,9 @@ struct zoom_filter_data {
 	gs_eparam_t *param_half_size = nullptr;
 
 	gs_texrender_t *detect_texrender = nullptr;
-	gs_stagesurf_t *detect_stagesurface = nullptr;
+	gs_stagesurf_t *detect_stagesurface[2] = {};
+	int detect_stage_index = 0;
+	bool detect_stage_pending[2] = {};
 	uint32_t detect_width = 0;
 	uint32_t detect_height = 0;
 	uint64_t last_detect_time_ns = 0;
@@ -25,6 +27,7 @@ struct zoom_filter_data {
 
 	/* settings */
 	double zoom_factor = 2.0;
+	double idle_zoom_factor = 1.0;
 	double duration_sec = 0.5;
 	int easing = 0; /* 0 = linear, 1 = ease-in-out, 2 = ease-out */
 	double fixed_center_x = 0.5;
