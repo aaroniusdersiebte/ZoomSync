@@ -8,6 +8,39 @@ The plugin template is meant to be used as a starting point for OBS Studio plugi
 * A CMake project file
 * GitHub Actions workflows and repository actions
 
+## Facecam Zoom
+
+This repository is the "Facecam Zoom" OBS Studio filter: a GPU source filter
+that smoothly zooms a webcam source in and out, with optional face tracking
+to auto-center the zoom on the detected face.
+
+### Zoom stages
+
+Configure an **Idle** state plus up to 8 **zoom stages** in the filter's
+Properties dialog (set "Number of Zoom Stages" to reveal more). Each stage
+has its own zoom factor, transition duration, and center point — either a
+fixed point or "Enable Face Tracking" to follow the detected face.
+
+Each stage gets its own hotkey (bind them under Settings → Hotkeys as
+"Toggle Zoom Stage 1", "Toggle Zoom Stage 2", ...). Pressing a stage's
+hotkey while idle zooms into that stage; pressing it again returns to idle.
+Pressing a *different* stage's hotkey while one is already active switches
+directly to the new stage without passing back through idle.
+
+Zoom-in and zoom-out transitions can use different easing curves
+("Easing (Zoom In)" / "Easing (Zoom Out)"), each chosen per transition based
+on whether the target zoom factor is above or below the stage you're
+switching from.
+
+### Hold-to-adjust Idle zoom
+
+Two additional hotkeys — "Idle Zoom: Increase (hold)" and "Idle Zoom:
+Decrease (hold)" — ramp the Idle zoom factor up/down for as long as they're
+held, clamped between 1.0x and 5.0x. The adjusted value is saved back to the
+filter's settings when the key is released, so it persists across restarts.
+
+See `CLAUDE.md` for build/deploy instructions and architecture details.
+
 ## Supported Build Environments
 
 | Platform  | Tool   |
