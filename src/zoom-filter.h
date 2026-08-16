@@ -61,7 +61,7 @@ struct zoom_filter_data {
 	double transition_start_zoom = 1.0;
 	double transition_progress = 0.0;
 
-	/* hold-adjust runtime state (wired up in Task 3) */
+	/* hold-adjust runtime state */
 	bool idle_ramp_up = false;
 	bool idle_ramp_down = false;
 

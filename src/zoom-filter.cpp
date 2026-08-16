@@ -241,6 +241,10 @@ void *zoom_filter_create(obs_data_t *settings, obs_source_t *source)
 
 	zoom_filter_update(data, settings);
 
+	data->current_zoom_factor = data->idle_stage.zoom_factor;
+	data->transition_start_zoom = data->idle_stage.zoom_factor;
+	data->transition_progress = 1.0;
+
 	return data;
 }
 
@@ -350,7 +354,7 @@ bool center_tracking_modified(obs_properties_t *props, obs_property_t *property,
 }
 
 void add_zoom_config_group(obs_properties_t *props, const std::string &prefix, const char *group_label,
-			    bool with_name_field, bool with_duration_field)
+			    bool with_name_field)
 {
 	obs_properties_t *group = obs_properties_create();
 
@@ -361,9 +365,8 @@ void add_zoom_config_group(obs_properties_t *props, const std::string &prefix, c
 	obs_properties_add_float_slider(group, (prefix + "zoom_factor").c_str(), obs_module_text("Zoom.Stage.Factor"),
 					 1.0, 5.0, 0.1);
 
-	if (with_duration_field)
-		obs_properties_add_float_slider(group, (prefix + "duration").c_str(),
-						 obs_module_text("Zoom.Stage.Duration"), 0.05, 3.0, 0.05);
+	obs_properties_add_float_slider(group, (prefix + "duration").c_str(), obs_module_text("Zoom.Stage.Duration"),
+					 0.05, 3.0, 0.05);
 
 	obs_property_t *tracking = obs_properties_add_bool(group, (prefix + "center_tracking").c_str(),
 							     obs_module_text("Zoom.TrackingEnabled"));
@@ -390,10 +393,10 @@ bool stage_count_modified(obs_properties_t *props, obs_property_t *property, obs
 
 obs_properties_t *zoom_filter_get_properties(void *data_ptr)
 {
-	auto *data = static_cast<zoom_filter_data *>(data_ptr);
+	UNUSED_PARAMETER(data_ptr);
 	obs_properties_t *props = obs_properties_create();
 
-	add_zoom_config_group(props, "idle_", obs_module_text("Zoom.Group.Idle"), false, true);
+	add_zoom_config_group(props, "idle_", obs_module_text("Zoom.Group.Idle"), false);
 
 	obs_property_t *count =
 		obs_properties_add_int_slider(props, "stage_count", obs_module_text("Zoom.StageCount"), 1, 8, 1);
@@ -405,8 +408,7 @@ obs_properties_t *zoom_filter_get_properties(void *data_ptr)
 	};
 	for (int i = 1; i <= 8; i++) {
 		std::string prefix = "stage_" + std::to_string(i) + "_";
-		add_zoom_config_group(props, prefix, obs_module_text(stage_labels[i - 1]), true, true);
-		obs_property_set_visible(obs_properties_get(props, (prefix + "group").c_str()), i <= data->stage_count);
+		add_zoom_config_group(props, prefix, obs_module_text(stage_labels[i - 1]), true);
 	}
 
 	obs_property_t *easing_in = obs_properties_add_list(props, "easing_in", obs_module_text("Zoom.EasingIn"),
@@ -445,9 +447,11 @@ void zoom_filter_video_tick(void *data_ptr, float seconds)
 
 	const double idle_ramp_rate = 0.6; /* zoom-factor units per second */
 	if (data->idle_ramp_up)
-		data->idle_stage.zoom_factor = std::min(5.0, data->idle_stage.zoom_factor + idle_ramp_rate * double(seconds));
+		data->idle_stage.zoom_factor =
+			std::min(5.0, data->idle_stage.zoom_factor + idle_ramp_rate * double(seconds));
 	if (data->idle_ramp_down)
-		data->idle_stage.zoom_factor = std::max(1.0, data->idle_stage.zoom_factor - idle_ramp_rate * double(seconds));
+		data->idle_stage.zoom_factor =
+			std::max(1.0, data->idle_stage.zoom_factor - idle_ramp_rate * double(seconds));
 
 	const ZoomStage &current_target =
 		(data->active_stage_index == -1) ? data->idle_stage : data->stages[data->active_stage_index];
