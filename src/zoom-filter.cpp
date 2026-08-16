@@ -11,6 +11,7 @@
 #include <cmath>
 #include <cstring>
 #include <memory>
+#include <string>
 #include <vector>
 
 namespace {
@@ -30,7 +31,7 @@ double apply_easing(double t, int mode)
 
 void maybe_run_face_detection(zoom_filter_data *data)
 {
-	if (!data->tracking_enabled || !data->tracker)
+	if (!data->tracker)
 		return;
 
 	const uint64_t interval_ns = 150ULL * 1000000ULL; /* ~6-7 Hz */
@@ -109,14 +110,62 @@ void maybe_run_face_detection(zoom_filter_data *data)
 	data->detect_stage_index = 1 - data->detect_stage_index;
 }
 
-void zoom_hotkey_callback(void *data_ptr, obs_hotkey_id id, obs_hotkey_t *hotkey, bool pressed)
+void unregister_stage_hotkey(ZoomStage &stage)
+{
+	if (stage.hotkey_id != OBS_INVALID_HOTKEY_ID) {
+		obs_hotkey_unregister(stage.hotkey_id);
+		stage.hotkey_id = OBS_INVALID_HOTKEY_ID;
+	}
+}
+
+void stage_hotkey_callback(void *ctx_ptr, obs_hotkey_id id, obs_hotkey_t *hotkey, bool pressed)
 {
 	UNUSED_PARAMETER(id);
 	UNUSED_PARAMETER(hotkey);
 	if (!pressed)
 		return;
-	auto *data = static_cast<zoom_filter_data *>(data_ptr);
-	data->zoom_engaged = !data->zoom_engaged;
+	auto *ctx = static_cast<StageHotkeyCtx *>(ctx_ptr);
+	auto *data = ctx->data;
+
+	int new_index = (data->active_stage_index == ctx->stage_index) ? -1 : ctx->stage_index;
+	if (new_index == data->active_stage_index)
+		return;
+	data->active_stage_index = new_index;
+	data->transition_start_zoom = data->current_zoom_factor;
+	data->transition_progress = 0.0;
+}
+
+void sync_stage_hotkeys(zoom_filter_data *data)
+{
+	int wanted = std::min(8, std::max(1, data->stage_count));
+
+	while ((int)data->stages.size() > wanted) {
+		unregister_stage_hotkey(data->stages.back());
+		data->stages.pop_back();
+		data->stage_hotkey_ctx.pop_back();
+	}
+	while ((int)data->stages.size() < wanted) {
+		data->stages.emplace_back();
+		data->stage_hotkey_ctx.push_back(nullptr);
+	}
+
+	obs_source_t *parent = obs_filter_get_parent(data->context);
+	if (!parent)
+		return;
+
+	for (int i = 0; i < (int)data->stages.size(); i++) {
+		if (data->stages[i].hotkey_id != OBS_INVALID_HOTKEY_ID)
+			continue;
+		auto ctx = std::make_unique<StageHotkeyCtx>();
+		ctx->data = data;
+		ctx->stage_index = i;
+		std::string hotkey_name = "facecam_zoom.stage_" + std::to_string(i + 1);
+		std::string desc = std::string(obs_module_text("Hotkey.ToggleStage")) + " " + std::to_string(i + 1);
+		data->stages[i].hotkey_id =
+			obs_hotkey_register_source(parent, hotkey_name.c_str(), desc.c_str(), stage_hotkey_callback,
+						    ctx.get());
+		data->stage_hotkey_ctx[i] = std::move(ctx);
+	}
 }
 
 const char *zoom_filter_get_name(void *unused)
@@ -161,8 +210,8 @@ void zoom_filter_destroy(void *data_ptr)
 {
 	auto *data = static_cast<zoom_filter_data *>(data_ptr);
 
-	if (data->hotkey_id != OBS_INVALID_HOTKEY_ID)
-		obs_hotkey_unregister(data->hotkey_id);
+	for (auto &stage : data->stages)
+		unregister_stage_hotkey(stage);
 
 	obs_enter_graphics();
 	if (data->effect)
@@ -182,16 +231,36 @@ void zoom_filter_update(void *data_ptr, obs_data_t *settings)
 {
 	auto *data = static_cast<zoom_filter_data *>(data_ptr);
 
-	data->zoom_factor = obs_data_get_double(settings, "zoom_factor");
-	data->idle_zoom_factor = obs_data_get_double(settings, "idle_zoom_factor");
-	data->duration_sec = obs_data_get_double(settings, "duration");
-	data->easing = (int)obs_data_get_int(settings, "easing");
-	data->fixed_center_x = obs_data_get_double(settings, "center_x");
-	data->fixed_center_y = obs_data_get_double(settings, "center_y");
-	data->tracking_enabled = obs_data_get_bool(settings, "tracking_enabled");
+	data->idle_stage.zoom_factor = obs_data_get_double(settings, "idle_zoom_factor");
+	data->idle_stage.center_tracking = obs_data_get_bool(settings, "idle_center_tracking");
+	data->idle_stage.center_x = obs_data_get_double(settings, "idle_center_x");
+	data->idle_stage.center_y = obs_data_get_double(settings, "idle_center_y");
+	data->idle_stage.duration_sec = obs_data_get_double(settings, "idle_duration");
+
+	data->easing_in = (int)obs_data_get_int(settings, "easing_in");
+	data->easing_out = (int)obs_data_get_int(settings, "easing_out");
 	data->tracking_smoothing = obs_data_get_double(settings, "tracking_smoothing");
 
-	if (data->tracking_enabled && !data->tracker) {
+	data->stage_count = (int)obs_data_get_int(settings, "stage_count");
+	sync_stage_hotkeys(data);
+
+	for (int i = 0; i < (int)data->stages.size(); i++) {
+		std::string prefix = "stage_" + std::to_string(i + 1) + "_";
+		ZoomStage &stage = data->stages[i];
+		const char *name = obs_data_get_string(settings, (prefix + "name").c_str());
+		stage.name = name ? name : "";
+		stage.zoom_factor = obs_data_get_double(settings, (prefix + "zoom_factor").c_str());
+		stage.center_tracking = obs_data_get_bool(settings, (prefix + "center_tracking").c_str());
+		stage.center_x = obs_data_get_double(settings, (prefix + "center_x").c_str());
+		stage.center_y = obs_data_get_double(settings, (prefix + "center_y").c_str());
+		stage.duration_sec = obs_data_get_double(settings, (prefix + "duration").c_str());
+	}
+
+	bool any_tracking = data->idle_stage.center_tracking;
+	for (auto &stage : data->stages)
+		any_tracking = any_tracking || stage.center_tracking;
+
+	if (any_tracking && !data->tracker) {
 		char *model_path = obs_module_file("models/face_detection_yunet.onnx");
 		if (model_path) {
 			data->tracker = std::make_unique<FaceTracker>(std::string(model_path));
@@ -206,24 +275,66 @@ void zoom_filter_update(void *data_ptr, obs_data_t *settings)
 
 void zoom_filter_get_defaults(obs_data_t *settings)
 {
-	obs_data_set_default_double(settings, "zoom_factor", 2.0);
 	obs_data_set_default_double(settings, "idle_zoom_factor", 1.0);
-	obs_data_set_default_double(settings, "duration", 0.5);
-	obs_data_set_default_int(settings, "easing", 1);
-	obs_data_set_default_double(settings, "center_x", 0.5);
-	obs_data_set_default_double(settings, "center_y", 0.5);
-	obs_data_set_default_bool(settings, "tracking_enabled", false);
+	obs_data_set_default_bool(settings, "idle_center_tracking", false);
+	obs_data_set_default_double(settings, "idle_center_x", 0.5);
+	obs_data_set_default_double(settings, "idle_center_y", 0.5);
+	obs_data_set_default_double(settings, "idle_duration", 0.5);
+
+	obs_data_set_default_int(settings, "easing_in", 1);
+	obs_data_set_default_int(settings, "easing_out", 1);
 	obs_data_set_default_double(settings, "tracking_smoothing", 0.6);
+
+	obs_data_set_default_int(settings, "stage_count", 1);
+	for (int i = 1; i <= 8; i++) {
+		std::string prefix = "stage_" + std::to_string(i) + "_";
+		std::string default_name = "Stage " + std::to_string(i);
+		obs_data_set_default_string(settings, (prefix + "name").c_str(), default_name.c_str());
+		obs_data_set_default_double(settings, (prefix + "zoom_factor").c_str(), 2.0);
+		obs_data_set_default_bool(settings, (prefix + "center_tracking").c_str(), false);
+		obs_data_set_default_double(settings, (prefix + "center_x").c_str(), 0.5);
+		obs_data_set_default_double(settings, (prefix + "center_y").c_str(), 0.5);
+		obs_data_set_default_double(settings, (prefix + "duration").c_str(), 0.5);
+	}
 }
 
-bool tracking_enabled_modified(obs_properties_t *props, obs_property_t *property, obs_data_t *settings)
+bool center_tracking_modified(obs_properties_t *props, obs_property_t *property, obs_data_t *settings)
 {
-	UNUSED_PARAMETER(property);
-	bool tracking = obs_data_get_bool(settings, "tracking_enabled");
-	obs_property_set_visible(obs_properties_get(props, "center_x"), !tracking);
-	obs_property_set_visible(obs_properties_get(props, "center_y"), !tracking);
-	obs_property_set_visible(obs_properties_get(props, "tracking_smoothing"), tracking);
+	std::string name = obs_property_name(property);
+	std::string suffix = "center_tracking";
+	std::string prefix = name.substr(0, name.size() - suffix.size());
+	bool tracking = obs_data_get_bool(settings, name.c_str());
+	obs_property_set_visible(obs_properties_get(props, (prefix + "center_x").c_str()), !tracking);
+	obs_property_set_visible(obs_properties_get(props, (prefix + "center_y").c_str()), !tracking);
 	return true;
+}
+
+void add_zoom_config_group(obs_properties_t *props, const std::string &prefix, const char *group_label,
+			    bool with_name_field, bool with_duration_field)
+{
+	obs_properties_t *group = obs_properties_create();
+
+	if (with_name_field)
+		obs_properties_add_text(group, (prefix + "name").c_str(), obs_module_text("Zoom.Stage.Name"),
+					 OBS_TEXT_DEFAULT);
+
+	obs_properties_add_float_slider(group, (prefix + "zoom_factor").c_str(), obs_module_text("Zoom.Stage.Factor"),
+					 1.0, 5.0, 0.1);
+
+	if (with_duration_field)
+		obs_properties_add_float_slider(group, (prefix + "duration").c_str(),
+						 obs_module_text("Zoom.Stage.Duration"), 0.05, 3.0, 0.05);
+
+	obs_property_t *tracking = obs_properties_add_bool(group, (prefix + "center_tracking").c_str(),
+							     obs_module_text("Zoom.TrackingEnabled"));
+	obs_property_set_modified_callback(tracking, center_tracking_modified);
+
+	obs_properties_add_float_slider(group, (prefix + "center_x").c_str(), obs_module_text("Zoom.CenterX"), 0.0,
+					 1.0, 0.01);
+	obs_properties_add_float_slider(group, (prefix + "center_y").c_str(), obs_module_text("Zoom.CenterY"), 0.0,
+					 1.0, 0.01);
+
+	obs_properties_add_group(props, (prefix + "group").c_str(), group_label, OBS_GROUP_NORMAL, group);
 }
 
 obs_properties_t *zoom_filter_get_properties(void *data_ptr)
@@ -231,22 +342,19 @@ obs_properties_t *zoom_filter_get_properties(void *data_ptr)
 	UNUSED_PARAMETER(data_ptr);
 	obs_properties_t *props = obs_properties_create();
 
-	obs_properties_add_float_slider(props, "idle_zoom_factor", obs_module_text("Zoom.Factor.Idle"), 1.0, 5.0, 0.1);
-	obs_properties_add_float_slider(props, "zoom_factor", obs_module_text("Zoom.Factor.Active"), 1.0, 5.0, 0.1);
-	obs_properties_add_float_slider(props, "duration", obs_module_text("Zoom.Duration"), 0.05, 3.0, 0.05);
+	add_zoom_config_group(props, "idle_", obs_module_text("Zoom.Group.Idle"), false, true);
+	add_zoom_config_group(props, "stage_1_", obs_module_text("Zoom.Group.Stage1"), true, true);
 
-	obs_property_t *easing = obs_properties_add_list(props, "easing", obs_module_text("Zoom.Easing"),
-							  OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_INT);
-	obs_property_list_add_int(easing, obs_module_text("Zoom.Easing.Linear"), 0);
-	obs_property_list_add_int(easing, obs_module_text("Zoom.Easing.EaseInOut"), 1);
-	obs_property_list_add_int(easing, obs_module_text("Zoom.Easing.EaseOut"), 2);
+	obs_property_t *easing_in = obs_properties_add_list(props, "easing_in", obs_module_text("Zoom.EasingIn"),
+							     OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_INT);
+	obs_property_t *easing_out = obs_properties_add_list(props, "easing_out", obs_module_text("Zoom.EasingOut"),
+							      OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_INT);
+	for (obs_property_t *easing : {easing_in, easing_out}) {
+		obs_property_list_add_int(easing, obs_module_text("Zoom.Easing.Linear"), 0);
+		obs_property_list_add_int(easing, obs_module_text("Zoom.Easing.EaseInOut"), 1);
+		obs_property_list_add_int(easing, obs_module_text("Zoom.Easing.EaseOut"), 2);
+	}
 
-	obs_property_t *tracking =
-		obs_properties_add_bool(props, "tracking_enabled", obs_module_text("Zoom.TrackingEnabled"));
-	obs_property_set_modified_callback(tracking, tracking_enabled_modified);
-
-	obs_properties_add_float_slider(props, "center_x", obs_module_text("Zoom.CenterX"), 0.0, 1.0, 0.01);
-	obs_properties_add_float_slider(props, "center_y", obs_module_text("Zoom.CenterY"), 0.0, 1.0, 0.01);
 	obs_properties_add_float_slider(props, "tracking_smoothing", obs_module_text("Zoom.TrackingSmoothing"), 0.0,
 					 0.95, 0.01);
 
@@ -257,34 +365,35 @@ void zoom_filter_video_tick(void *data_ptr, float seconds)
 {
 	auto *data = static_cast<zoom_filter_data *>(data_ptr);
 
-	if (data->hotkey_id == OBS_INVALID_HOTKEY_ID) {
+	if (!data->hotkeys_initialized) {
 		obs_source_t *parent = obs_filter_get_parent(data->context);
 		if (parent) {
-			data->hotkey_id = obs_hotkey_register_source(parent, "facecam_zoom.toggle",
-								      obs_module_text("Hotkey.ToggleZoom"),
-								      zoom_hotkey_callback, data);
+			sync_stage_hotkeys(data);
+			data->hotkeys_initialized = true;
 		}
 	}
 
-	double rate = data->duration_sec > 0.0 ? (1.0 / data->duration_sec) : 1000.0;
-	double delta = double(seconds) * rate;
-	if (data->zoom_engaged)
-		data->zoom_progress = std::min(1.0, data->zoom_progress + delta);
-	else
-		data->zoom_progress = std::max(0.0, data->zoom_progress - delta);
+	const ZoomStage &current_target =
+		(data->active_stage_index == -1) ? data->idle_stage : data->stages[data->active_stage_index];
 
-	double eased = apply_easing(data->zoom_progress, data->easing);
-	data->current_zoom_factor = data->idle_zoom_factor + eased * (data->zoom_factor - data->idle_zoom_factor);
+	double rate = current_target.duration_sec > 0.0 ? (1.0 / current_target.duration_sec) : 1000.0;
+	data->transition_progress = std::min(1.0, data->transition_progress + double(seconds) * rate);
 
-	if (data->tracking_enabled && data->tracker) {
+	int easing_mode =
+		(current_target.zoom_factor > data->transition_start_zoom) ? data->easing_in : data->easing_out;
+	double eased = apply_easing(data->transition_progress, easing_mode);
+	data->current_zoom_factor =
+		data->transition_start_zoom + eased * (current_target.zoom_factor - data->transition_start_zoom);
+
+	if (current_target.center_tracking && data->tracker) {
 		double fx, fy;
 		if (data->tracker->get_center(fx, fy)) {
 			data->target_center_x = fx;
 			data->target_center_y = fy;
 		}
 	} else {
-		data->target_center_x = data->fixed_center_x;
-		data->target_center_y = data->fixed_center_y;
+		data->target_center_x = current_target.center_x;
+		data->target_center_y = current_target.center_y;
 	}
 
 	double tau = 0.02 + data->tracking_smoothing * 0.5;
