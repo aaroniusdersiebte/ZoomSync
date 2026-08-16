@@ -29,9 +29,17 @@ double apply_easing(double t, int mode)
 	}
 }
 
+bool any_tracking_wanted(const zoom_filter_data *data)
+{
+	bool any_tracking = data->idle_stage.center_tracking;
+	for (const auto &stage : data->stages)
+		any_tracking = any_tracking || stage.center_tracking;
+	return any_tracking;
+}
+
 void maybe_run_face_detection(zoom_filter_data *data)
 {
-	if (!data->tracker)
+	if (!any_tracking_wanted(data) || !data->tracker)
 		return;
 
 	const uint64_t interval_ns = 150ULL * 1000000ULL; /* ~6-7 Hz */
@@ -149,6 +157,9 @@ void sync_stage_hotkeys(zoom_filter_data *data)
 		data->stage_hotkey_ctx.push_back(nullptr);
 	}
 
+	if (data->active_stage_index >= (int)data->stages.size())
+		data->active_stage_index = -1;
+
 	obs_source_t *parent = obs_filter_get_parent(data->context);
 	if (!parent)
 		return;
@@ -256,9 +267,7 @@ void zoom_filter_update(void *data_ptr, obs_data_t *settings)
 		stage.duration_sec = obs_data_get_double(settings, (prefix + "duration").c_str());
 	}
 
-	bool any_tracking = data->idle_stage.center_tracking;
-	for (auto &stage : data->stages)
-		any_tracking = any_tracking || stage.center_tracking;
+	bool any_tracking = any_tracking_wanted(data);
 
 	if (any_tracking && !data->tracker) {
 		char *model_path = obs_module_file("models/face_detection_yunet.onnx");
