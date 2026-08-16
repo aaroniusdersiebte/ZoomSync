@@ -1,0 +1,330 @@
+#include "zoom-filter.h"
+#include "face-tracker.h"
+
+#include <plugin-support.h>
+
+#include <util/platform.h>
+#include <graphics/vec2.h>
+#include <graphics/vec4.h>
+
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+#include <memory>
+#include <vector>
+
+namespace {
+
+double apply_easing(double t, int mode)
+{
+	t = std::min(1.0, std::max(0.0, t));
+	switch (mode) {
+	case 1: /* ease-in-out cubic */
+		return t < 0.5 ? 4.0 * t * t * t : 1.0 - std::pow(-2.0 * t + 2.0, 3.0) / 2.0;
+	case 2: /* ease-out cubic */
+		return 1.0 - std::pow(1.0 - t, 3.0);
+	default: /* linear */
+		return t;
+	}
+}
+
+void maybe_run_face_detection(zoom_filter_data *data)
+{
+	if (!data->tracking_enabled || !data->tracker)
+		return;
+
+	const uint64_t interval_ns = 150ULL * 1000000ULL; /* ~6-7 Hz */
+	uint64_t now = os_gettime_ns();
+	if (data->last_detect_time_ns != 0 && now - data->last_detect_time_ns < interval_ns)
+		return;
+	data->last_detect_time_ns = now;
+
+	obs_source_t *target = obs_filter_get_target(data->context);
+	if (!target)
+		return;
+
+	uint32_t src_w = obs_source_get_base_width(target);
+	uint32_t src_h = obs_source_get_base_height(target);
+	if (src_w == 0 || src_h == 0)
+		return;
+
+	const uint32_t max_dim = 320;
+	uint32_t dw, dh;
+	if (src_w >= src_h) {
+		dw = max_dim;
+		dh = (uint32_t)((uint64_t)src_h * max_dim / src_w);
+	} else {
+		dh = max_dim;
+		dw = (uint32_t)((uint64_t)src_w * max_dim / src_h);
+	}
+	dw = std::max<uint32_t>(dw, 2);
+	dh = std::max<uint32_t>(dh, 2);
+
+	if (!data->detect_texrender || data->detect_width != dw || data->detect_height != dh) {
+		if (data->detect_texrender)
+			gs_texrender_destroy(data->detect_texrender);
+		if (data->detect_stagesurface)
+			gs_stagesurface_destroy(data->detect_stagesurface);
+		data->detect_texrender = gs_texrender_create(GS_BGRA, GS_ZS_NONE);
+		data->detect_stagesurface = gs_stagesurface_create(dw, dh, GS_BGRA);
+		data->detect_width = dw;
+		data->detect_height = dh;
+	}
+
+	gs_texrender_reset(data->detect_texrender);
+	if (!gs_texrender_begin(data->detect_texrender, dw, dh))
+		return;
+
+	struct vec4 clear_color;
+	vec4_zero(&clear_color);
+	gs_clear(GS_CLEAR_COLOR, &clear_color, 0.0f, 0);
+	gs_ortho(0.0f, (float)src_w, 0.0f, (float)src_h, -100.0f, 100.0f);
+	obs_source_video_render(target);
+	gs_texrender_end(data->detect_texrender);
+
+	gs_stage_texture(data->detect_stagesurface, gs_texrender_get_texture(data->detect_texrender));
+
+	uint8_t *mapped_data;
+	uint32_t linesize;
+	if (gs_stagesurface_map(data->detect_stagesurface, &mapped_data, &linesize)) {
+		std::vector<uint8_t> buffer(size_t(dw) * dh * 4);
+		for (uint32_t y = 0; y < dh; y++)
+			memcpy(buffer.data() + size_t(y) * dw * 4, mapped_data + size_t(y) * linesize, size_t(dw) * 4);
+		gs_stagesurface_unmap(data->detect_stagesurface);
+		data->tracker->submit_frame(std::move(buffer), int(dw), int(dh));
+	}
+}
+
+void zoom_hotkey_callback(void *data_ptr, obs_hotkey_id id, obs_hotkey_t *hotkey, bool pressed)
+{
+	UNUSED_PARAMETER(id);
+	UNUSED_PARAMETER(hotkey);
+	if (!pressed)
+		return;
+	auto *data = static_cast<zoom_filter_data *>(data_ptr);
+	data->zoom_engaged = !data->zoom_engaged;
+}
+
+const char *zoom_filter_get_name(void *unused)
+{
+	UNUSED_PARAMETER(unused);
+	return obs_module_text("FacecamZoom.FilterName");
+}
+
+void zoom_filter_update(void *data_ptr, obs_data_t *settings);
+
+void *zoom_filter_create(obs_data_t *settings, obs_source_t *source)
+{
+	auto *data = new zoom_filter_data();
+	data->context = source;
+
+	char *effect_path = obs_module_file("zoom-crop.effect");
+	obs_enter_graphics();
+	data->effect = gs_effect_create_from_file(effect_path, nullptr);
+	obs_leave_graphics();
+	bfree(effect_path);
+
+	if (data->effect) {
+		data->param_center = gs_effect_get_param_by_name(data->effect, "center");
+		data->param_half_size = gs_effect_get_param_by_name(data->effect, "half_size");
+	} else {
+		obs_log(LOG_ERROR, "failed to load zoom-crop.effect");
+	}
+
+	/* Filters are private obs_source_t objects; obs_hotkey_register_source()
+	 * silently refuses to register on private sources (returns
+	 * OBS_INVALID_HOTKEY_ID). Register the hotkey on the filter's parent
+	 * (the actual camera source) instead, lazily once it is attached -
+	 * the parent is not yet set while create() is still running. See
+	 * zoom_filter_video_tick(). */
+
+	zoom_filter_update(data, settings);
+
+	return data;
+}
+
+void zoom_filter_destroy(void *data_ptr)
+{
+	auto *data = static_cast<zoom_filter_data *>(data_ptr);
+
+	if (data->hotkey_id != OBS_INVALID_HOTKEY_ID)
+		obs_hotkey_unregister(data->hotkey_id);
+
+	obs_enter_graphics();
+	if (data->effect)
+		gs_effect_destroy(data->effect);
+	if (data->detect_stagesurface)
+		gs_stagesurface_destroy(data->detect_stagesurface);
+	if (data->detect_texrender)
+		gs_texrender_destroy(data->detect_texrender);
+	obs_leave_graphics();
+
+	delete data;
+}
+
+void zoom_filter_update(void *data_ptr, obs_data_t *settings)
+{
+	auto *data = static_cast<zoom_filter_data *>(data_ptr);
+
+	data->zoom_factor = obs_data_get_double(settings, "zoom_factor");
+	data->duration_sec = obs_data_get_double(settings, "duration");
+	data->easing = (int)obs_data_get_int(settings, "easing");
+	data->fixed_center_x = obs_data_get_double(settings, "center_x");
+	data->fixed_center_y = obs_data_get_double(settings, "center_y");
+	data->tracking_enabled = obs_data_get_bool(settings, "tracking_enabled");
+	data->tracking_smoothing = obs_data_get_double(settings, "tracking_smoothing");
+
+	if (data->tracking_enabled && !data->tracker) {
+		char *model_path = obs_module_file("models/face_detection_yunet.onnx");
+		if (model_path) {
+			data->tracker = std::make_unique<FaceTracker>(std::string(model_path));
+			bfree(model_path);
+		} else {
+			obs_log(LOG_ERROR, "face detection model not found in plugin data directory");
+		}
+	}
+	if (data->tracker)
+		data->tracker->set_smoothing(data->tracking_smoothing);
+}
+
+void zoom_filter_get_defaults(obs_data_t *settings)
+{
+	obs_data_set_default_double(settings, "zoom_factor", 2.0);
+	obs_data_set_default_double(settings, "duration", 0.5);
+	obs_data_set_default_int(settings, "easing", 1);
+	obs_data_set_default_double(settings, "center_x", 0.5);
+	obs_data_set_default_double(settings, "center_y", 0.5);
+	obs_data_set_default_bool(settings, "tracking_enabled", false);
+	obs_data_set_default_double(settings, "tracking_smoothing", 0.6);
+}
+
+bool tracking_enabled_modified(obs_properties_t *props, obs_property_t *property, obs_data_t *settings)
+{
+	UNUSED_PARAMETER(property);
+	bool tracking = obs_data_get_bool(settings, "tracking_enabled");
+	obs_property_set_visible(obs_properties_get(props, "center_x"), !tracking);
+	obs_property_set_visible(obs_properties_get(props, "center_y"), !tracking);
+	obs_property_set_visible(obs_properties_get(props, "tracking_smoothing"), tracking);
+	return true;
+}
+
+obs_properties_t *zoom_filter_get_properties(void *data_ptr)
+{
+	UNUSED_PARAMETER(data_ptr);
+	obs_properties_t *props = obs_properties_create();
+
+	obs_properties_add_float_slider(props, "zoom_factor", obs_module_text("Zoom.Factor"), 1.0, 5.0, 0.1);
+	obs_properties_add_float_slider(props, "duration", obs_module_text("Zoom.Duration"), 0.05, 3.0, 0.05);
+
+	obs_property_t *easing = obs_properties_add_list(props, "easing", obs_module_text("Zoom.Easing"),
+							  OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_INT);
+	obs_property_list_add_int(easing, obs_module_text("Zoom.Easing.Linear"), 0);
+	obs_property_list_add_int(easing, obs_module_text("Zoom.Easing.EaseInOut"), 1);
+	obs_property_list_add_int(easing, obs_module_text("Zoom.Easing.EaseOut"), 2);
+
+	obs_property_t *tracking =
+		obs_properties_add_bool(props, "tracking_enabled", obs_module_text("Zoom.TrackingEnabled"));
+	obs_property_set_modified_callback(tracking, tracking_enabled_modified);
+
+	obs_properties_add_float_slider(props, "center_x", obs_module_text("Zoom.CenterX"), 0.0, 1.0, 0.01);
+	obs_properties_add_float_slider(props, "center_y", obs_module_text("Zoom.CenterY"), 0.0, 1.0, 0.01);
+	obs_properties_add_float_slider(props, "tracking_smoothing", obs_module_text("Zoom.TrackingSmoothing"), 0.0,
+					 0.95, 0.01);
+
+	return props;
+}
+
+void zoom_filter_video_tick(void *data_ptr, float seconds)
+{
+	auto *data = static_cast<zoom_filter_data *>(data_ptr);
+
+	if (data->hotkey_id == OBS_INVALID_HOTKEY_ID) {
+		obs_source_t *parent = obs_filter_get_parent(data->context);
+		if (parent) {
+			data->hotkey_id = obs_hotkey_register_source(parent, "facecam_zoom.toggle",
+								      obs_module_text("Hotkey.ToggleZoom"),
+								      zoom_hotkey_callback, data);
+		}
+	}
+
+	double rate = data->duration_sec > 0.0 ? (1.0 / data->duration_sec) : 1000.0;
+	double delta = double(seconds) * rate;
+	if (data->zoom_engaged)
+		data->zoom_progress = std::min(1.0, data->zoom_progress + delta);
+	else
+		data->zoom_progress = std::max(0.0, data->zoom_progress - delta);
+
+	double eased = apply_easing(data->zoom_progress, data->easing);
+	data->current_zoom_factor = 1.0 + eased * (data->zoom_factor - 1.0);
+
+	if (data->tracking_enabled && data->tracker) {
+		double fx, fy;
+		if (data->tracker->get_center(fx, fy)) {
+			data->target_center_x = fx;
+			data->target_center_y = fy;
+		}
+	} else {
+		data->target_center_x = data->fixed_center_x;
+		data->target_center_y = data->fixed_center_y;
+	}
+
+	double tau = 0.02 + data->tracking_smoothing * 0.5;
+	double alpha = 1.0 - std::exp(-double(seconds) / std::max(tau, 0.001));
+	data->current_center_x += (data->target_center_x - data->current_center_x) * alpha;
+	data->current_center_y += (data->target_center_y - data->current_center_y) * alpha;
+}
+
+void zoom_filter_video_render(void *data_ptr, gs_effect_t *effect)
+{
+	UNUSED_PARAMETER(effect);
+	auto *data = static_cast<zoom_filter_data *>(data_ptr);
+
+	maybe_run_face_detection(data);
+
+	if (!data->effect) {
+		obs_source_skip_video_filter(data->context);
+		return;
+	}
+
+	if (!obs_source_process_filter_begin(data->context, GS_RGBA, OBS_ALLOW_DIRECT_RENDERING))
+		return;
+
+	/* keep the crop box fully inside the source so it never samples
+	 * past the edges when the tracked/fixed center is near a border */
+	double half_d = 0.5 / std::max(data->current_zoom_factor, 1.0);
+	double cx_d = std::min(1.0 - half_d, std::max(half_d, data->current_center_x));
+	double cy_d = std::min(1.0 - half_d, std::max(half_d, data->current_center_y));
+	float half = float(half_d);
+	float cx = float(cx_d);
+	float cy = float(cy_d);
+
+	struct vec2 center_vec;
+	vec2_set(&center_vec, cx, cy);
+	struct vec2 half_size_vec;
+	vec2_set(&half_size_vec, half, half);
+
+	gs_effect_set_vec2(data->param_center, &center_vec);
+	gs_effect_set_vec2(data->param_half_size, &half_size_vec);
+
+	obs_source_process_filter_end(data->context, data->effect, 0, 0);
+}
+
+} // namespace
+
+void zoom_filter_register()
+{
+	struct obs_source_info info = {};
+	info.id = "facecam_zoom_filter";
+	info.type = OBS_SOURCE_TYPE_FILTER;
+	info.output_flags = OBS_SOURCE_VIDEO;
+	info.get_name = zoom_filter_get_name;
+	info.create = zoom_filter_create;
+	info.destroy = zoom_filter_destroy;
+	info.update = zoom_filter_update;
+	info.get_defaults = zoom_filter_get_defaults;
+	info.get_properties = zoom_filter_get_properties;
+	info.video_tick = zoom_filter_video_tick;
+	info.video_render = zoom_filter_video_render;
+
+	obs_register_source(&info);
+}
