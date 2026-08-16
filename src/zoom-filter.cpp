@@ -179,6 +179,33 @@ void sync_stage_hotkeys(zoom_filter_data *data)
 	}
 }
 
+void persist_idle_zoom_factor(zoom_filter_data *data)
+{
+	obs_data_t *settings = obs_source_get_settings(data->context);
+	obs_data_set_double(settings, "idle_zoom_factor", data->idle_stage.zoom_factor);
+	obs_data_release(settings);
+}
+
+void idle_zoom_in_callback(void *data_ptr, obs_hotkey_id id, obs_hotkey_t *hotkey, bool pressed)
+{
+	UNUSED_PARAMETER(id);
+	UNUSED_PARAMETER(hotkey);
+	auto *data = static_cast<zoom_filter_data *>(data_ptr);
+	data->idle_ramp_up = pressed;
+	if (!pressed)
+		persist_idle_zoom_factor(data);
+}
+
+void idle_zoom_out_callback(void *data_ptr, obs_hotkey_id id, obs_hotkey_t *hotkey, bool pressed)
+{
+	UNUSED_PARAMETER(id);
+	UNUSED_PARAMETER(hotkey);
+	auto *data = static_cast<zoom_filter_data *>(data_ptr);
+	data->idle_ramp_down = pressed;
+	if (!pressed)
+		persist_idle_zoom_factor(data);
+}
+
 const char *zoom_filter_get_name(void *unused)
 {
 	UNUSED_PARAMETER(unused);
@@ -223,6 +250,10 @@ void zoom_filter_destroy(void *data_ptr)
 
 	for (auto &stage : data->stages)
 		unregister_stage_hotkey(stage);
+	if (data->hotkey_idle_zoom_in != OBS_INVALID_HOTKEY_ID)
+		obs_hotkey_unregister(data->hotkey_idle_zoom_in);
+	if (data->hotkey_idle_zoom_out != OBS_INVALID_HOTKEY_ID)
+		obs_hotkey_unregister(data->hotkey_idle_zoom_out);
 
 	obs_enter_graphics();
 	if (data->effect)
@@ -402,9 +433,21 @@ void zoom_filter_video_tick(void *data_ptr, float seconds)
 		obs_source_t *parent = obs_filter_get_parent(data->context);
 		if (parent) {
 			sync_stage_hotkeys(data);
+			data->hotkey_idle_zoom_in = obs_hotkey_register_source(
+				parent, "facecam_zoom.idle_zoom_in", obs_module_text("Hotkey.IdleZoomIn"),
+				idle_zoom_in_callback, data);
+			data->hotkey_idle_zoom_out = obs_hotkey_register_source(
+				parent, "facecam_zoom.idle_zoom_out", obs_module_text("Hotkey.IdleZoomOut"),
+				idle_zoom_out_callback, data);
 			data->hotkeys_initialized = true;
 		}
 	}
+
+	const double idle_ramp_rate = 0.6; /* zoom-factor units per second */
+	if (data->idle_ramp_up)
+		data->idle_stage.zoom_factor = std::min(5.0, data->idle_stage.zoom_factor + idle_ramp_rate * double(seconds));
+	if (data->idle_ramp_down)
+		data->idle_stage.zoom_factor = std::max(1.0, data->idle_stage.zoom_factor - idle_ramp_rate * double(seconds));
 
 	const ZoomStage &current_target =
 		(data->active_stage_index == -1) ? data->idle_stage : data->stages[data->active_stage_index];
