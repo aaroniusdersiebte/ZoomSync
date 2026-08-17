@@ -10,6 +10,7 @@ ghflow.bat
 !/build-aux
 !/cmake
 !/data
+!/installer
 !/src
 !.clang-format
 !.gersemirc
@@ -28,3 +29,6 @@ ghflow.bat
 
 # Exclude CMake build number cache
 /cmake/.CMakeBuildNumber
+
+# Exclude compiled installer output
+/installer/windows/output/
