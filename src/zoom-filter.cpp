@@ -1,5 +1,7 @@
 #include "zoom-filter.h"
+#ifndef ZOOMSYNC_FREE_BUILD
 #include "face-tracker.h"
+#endif
 
 #include <plugin-support.h>
 
@@ -28,6 +30,8 @@ double apply_easing(double t, int mode)
 		return t;
 	}
 }
+
+#ifndef ZOOMSYNC_FREE_BUILD
 
 bool any_tracking_wanted(const zoom_filter_data *data)
 {
@@ -118,6 +122,8 @@ void maybe_run_face_detection(zoom_filter_data *data)
 	data->detect_stage_index = 1 - data->detect_stage_index;
 }
 
+#endif /* ZOOMSYNC_FREE_BUILD */
+
 void unregister_stage_hotkey(ZoomStage &stage)
 {
 	if (stage.hotkey_id != OBS_INVALID_HOTKEY_ID) {
@@ -170,7 +176,7 @@ void sync_stage_hotkeys(zoom_filter_data *data)
 		auto ctx = std::make_unique<StageHotkeyCtx>();
 		ctx->data = data;
 		ctx->stage_index = i;
-		std::string hotkey_name = "facecam_zoom.stage_" + std::to_string(i + 1);
+		std::string hotkey_name = "zoomsync.stage_" + std::to_string(i + 1);
 		std::string desc = std::string(obs_module_text("Hotkey.ToggleStage")) + " " + std::to_string(i + 1);
 		data->stages[i].hotkey_id =
 			obs_hotkey_register_source(parent, hotkey_name.c_str(), desc.c_str(), stage_hotkey_callback,
@@ -209,7 +215,11 @@ void idle_zoom_out_callback(void *data_ptr, obs_hotkey_id id, obs_hotkey_t *hotk
 const char *zoom_filter_get_name(void *unused)
 {
 	UNUSED_PARAMETER(unused);
-	return obs_module_text("FacecamZoom.FilterName");
+#ifdef ZOOMSYNC_FREE_BUILD
+	return obs_module_text("ZoomSync.FilterNameFree");
+#else
+	return obs_module_text("ZoomSync.FilterName");
+#endif
 }
 
 void zoom_filter_update(void *data_ptr, obs_data_t *settings);
@@ -262,12 +272,14 @@ void zoom_filter_destroy(void *data_ptr)
 	obs_enter_graphics();
 	if (data->effect)
 		gs_effect_destroy(data->effect);
+#ifndef ZOOMSYNC_FREE_BUILD
 	for (int i = 0; i < 2; i++) {
 		if (data->detect_stagesurface[i])
 			gs_stagesurface_destroy(data->detect_stagesurface[i]);
 	}
 	if (data->detect_texrender)
 		gs_texrender_destroy(data->detect_texrender);
+#endif
 	obs_leave_graphics();
 
 	delete data;
@@ -302,6 +314,7 @@ void zoom_filter_update(void *data_ptr, obs_data_t *settings)
 		stage.duration_sec = obs_data_get_double(settings, (prefix + "duration").c_str());
 	}
 
+#ifndef ZOOMSYNC_FREE_BUILD
 	bool any_tracking = any_tracking_wanted(data);
 
 	if (any_tracking && !data->tracker) {
@@ -315,6 +328,7 @@ void zoom_filter_update(void *data_ptr, obs_data_t *settings)
 	}
 	if (data->tracker)
 		data->tracker->set_smoothing(data->tracking_smoothing);
+#endif
 }
 
 void zoom_filter_get_defaults(obs_data_t *settings)
@@ -328,6 +342,7 @@ void zoom_filter_get_defaults(obs_data_t *settings)
 	obs_data_set_default_int(settings, "easing_in", 1);
 	obs_data_set_default_int(settings, "easing_out", 1);
 	obs_data_set_default_double(settings, "tracking_smoothing", 0.6);
+	obs_data_set_default_bool(settings, "help_show", false);
 
 	obs_data_set_default_int(settings, "stage_count", 1);
 	for (int i = 1; i <= 8; i++) {
@@ -348,8 +363,12 @@ bool center_tracking_modified(obs_properties_t *props, obs_property_t *property,
 	std::string suffix = "center_tracking";
 	std::string prefix = name.substr(0, name.size() - suffix.size());
 	bool tracking = obs_data_get_bool(settings, name.c_str());
+#ifdef ZOOMSYNC_FREE_BUILD
+	obs_property_set_visible(obs_properties_get(props, (prefix + "tracking_paid_notice").c_str()), tracking);
+#else
 	obs_property_set_visible(obs_properties_get(props, (prefix + "center_x").c_str()), !tracking);
 	obs_property_set_visible(obs_properties_get(props, (prefix + "center_y").c_str()), !tracking);
+#endif
 	return true;
 }
 
@@ -372,6 +391,12 @@ void add_zoom_config_group(obs_properties_t *props, const std::string &prefix, c
 							     obs_module_text("Zoom.TrackingEnabled"));
 	obs_property_set_modified_callback(tracking, center_tracking_modified);
 
+#ifdef ZOOMSYNC_FREE_BUILD
+	obs_property_t *paid_notice = obs_properties_add_text(
+		group, (prefix + "tracking_paid_notice").c_str(), obs_module_text("Zoom.TrackingPaidOnly"), OBS_TEXT_INFO);
+	obs_property_set_visible(paid_notice, false);
+#endif
+
 	obs_properties_add_float_slider(group, (prefix + "center_x").c_str(), obs_module_text("Zoom.CenterX"), 0.0,
 					 1.0, 0.01);
 	obs_properties_add_float_slider(group, (prefix + "center_y").c_str(), obs_module_text("Zoom.CenterY"), 0.0,
@@ -391,9 +416,16 @@ bool stage_count_modified(obs_properties_t *props, obs_property_t *property, obs
 	return true;
 }
 
+bool help_show_modified(obs_properties_t *props, obs_property_t *property, obs_data_t *settings)
+{
+	UNUSED_PARAMETER(property);
+	obs_property_set_visible(obs_properties_get(props, "help_info"), obs_data_get_bool(settings, "help_show"));
+	return true;
+}
+
 obs_properties_t *zoom_filter_get_properties(void *data_ptr)
 {
-	UNUSED_PARAMETER(data_ptr);
+	auto *data = static_cast<zoom_filter_data *>(data_ptr);
 	obs_properties_t *props = obs_properties_create();
 
 	add_zoom_config_group(props, "idle_", obs_module_text("Zoom.Group.Idle"), false);
@@ -424,6 +456,28 @@ obs_properties_t *zoom_filter_get_properties(void *data_ptr)
 	obs_properties_add_float_slider(props, "tracking_smoothing", obs_module_text("Zoom.TrackingSmoothing"), 0.0,
 					 0.95, 0.01);
 
+	/* Collapsible help: a toggle plus an info text that starts hidden.
+	 * OBS property groups can't collapse on their own, so this fakes it. */
+	obs_properties_t *help = obs_properties_create();
+	obs_property_t *help_toggle = obs_properties_add_bool(help, "help_show", obs_module_text("Help.Toggle"));
+	obs_property_set_modified_callback(help_toggle, help_show_modified);
+	obs_property_t *help_info = obs_properties_add_text(help, "help_info", obs_module_text("Help.Text"), OBS_TEXT_INFO);
+	obs_property_text_set_info_word_wrap(help_info, true);
+	bool help_show = false;
+	if (data && data->context) {
+		obs_data_t *s = obs_source_get_settings(data->context);
+		help_show = obs_data_get_bool(s, "help_show");
+		obs_data_release(s);
+	}
+	obs_property_set_visible(help_info, help_show);
+	obs_properties_add_group(props, "help_group", obs_module_text("Help.Group"), OBS_GROUP_NORMAL, help);
+
+	obs_properties_t *about = obs_properties_create();
+	obs_property_t *about_info =
+		obs_properties_add_text(about, "about_info", obs_module_text("About.Text"), OBS_TEXT_INFO);
+	obs_property_text_set_info_word_wrap(about_info, true);
+	obs_properties_add_group(props, "about_group", obs_module_text("About.Group"), OBS_GROUP_NORMAL, about);
+
 	return props;
 }
 
@@ -436,10 +490,10 @@ void zoom_filter_video_tick(void *data_ptr, float seconds)
 		if (parent) {
 			sync_stage_hotkeys(data);
 			data->hotkey_idle_zoom_in = obs_hotkey_register_source(
-				parent, "facecam_zoom.idle_zoom_in", obs_module_text("Hotkey.IdleZoomIn"),
+				parent, "zoomsync.idle_zoom_in", obs_module_text("Hotkey.IdleZoomIn"),
 				idle_zoom_in_callback, data);
 			data->hotkey_idle_zoom_out = obs_hotkey_register_source(
-				parent, "facecam_zoom.idle_zoom_out", obs_module_text("Hotkey.IdleZoomOut"),
+				parent, "zoomsync.idle_zoom_out", obs_module_text("Hotkey.IdleZoomOut"),
 				idle_zoom_out_callback, data);
 			data->hotkeys_initialized = true;
 		}
@@ -465,13 +519,16 @@ void zoom_filter_video_tick(void *data_ptr, float seconds)
 	data->current_zoom_factor =
 		data->transition_start_zoom + eased * (current_target.zoom_factor - data->transition_start_zoom);
 
+#ifndef ZOOMSYNC_FREE_BUILD
 	if (current_target.center_tracking && data->tracker) {
 		double fx, fy;
 		if (data->tracker->get_center(fx, fy)) {
 			data->target_center_x = fx;
 			data->target_center_y = fy;
 		}
-	} else {
+	} else
+#endif
+	{
 		data->target_center_x = current_target.center_x;
 		data->target_center_y = current_target.center_y;
 	}
@@ -487,7 +544,9 @@ void zoom_filter_video_render(void *data_ptr, gs_effect_t *effect)
 	UNUSED_PARAMETER(effect);
 	auto *data = static_cast<zoom_filter_data *>(data_ptr);
 
+#ifndef ZOOMSYNC_FREE_BUILD
 	maybe_run_face_detection(data);
+#endif
 
 	if (!data->effect) {
 		obs_source_skip_video_filter(data->context);
@@ -522,7 +581,7 @@ void zoom_filter_video_render(void *data_ptr, gs_effect_t *effect)
 void zoom_filter_register()
 {
 	struct obs_source_info info = {};
-	info.id = "facecam_zoom_filter";
+	info.id = "zoomsync_filter";
 	info.type = OBS_SOURCE_TYPE_FILTER;
 	info.output_flags = OBS_SOURCE_VIDEO;
 	info.get_name = zoom_filter_get_name;

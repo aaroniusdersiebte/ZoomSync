@@ -1,92 +1,92 @@
-# OBS Plugin Template
+# ZoomSync for OBS Studio
 
-## Introduction
+A GPU filter for OBS Studio that **smoothly zooms a source in and out on a hotkey** —
+no hard cut. Configurable zoom factor, transition duration and easing, up to 8 zoom
+stages, and (premium) automatic face tracking that keeps the zoom centred on your
+face.
 
-The plugin template is meant to be used as a starting point for OBS Studio plugin development. It includes:
+Made by [Aaronius](https://aaronius.com). Not affiliated with or endorsed by the
+OBS Project.
 
-* Boilerplate plugin source code
-* A CMake project file
-* GitHub Actions workflows and repository actions
+---
 
-## Facecam Zoom
+## Install
 
-This repository is the "Facecam Zoom" OBS Studio filter: a GPU source filter
-that smoothly zooms a webcam source in and out, with optional face tracking
-to auto-center the zoom on the detected face.
+1. Close OBS Studio.
+2. Run the installer:
+   - **`zoomsync-*-windows-x64-setup.exe`** — full version (with face tracking).
+   - **`zoomsync-free-*-windows-x64-setup.exe`** — free version (no face tracking).
+   Install **only one** of the two.
+3. The installer auto-detects your OBS folder from the registry. If you use a
+   portable / non-standard OBS install, pick the OBS folder manually when asked
+   (the one containing `bin\`, `obs-plugins\`, `data\`).
+4. Start OBS. Confirm it loaded: **Help → Log Files → View Current Log**, search
+   for `zoomsync`.
 
-### Zoom stages
+Windows may show a SmartScreen warning ("unknown publisher") — the build is not
+code-signed yet. Choose *More info → Run anyway*.
 
-Configure an **Idle** state plus up to 8 **zoom stages** in the filter's
-Properties dialog (set "Number of Zoom Stages" to reveal more). Each stage
-has its own zoom factor, transition duration, and center point — either a
-fixed point or "Enable Face Tracking" to follow the detected face.
+## Quick start
 
-Each stage gets its own hotkey (bind them under Settings → Hotkeys as
-"Toggle Zoom Stage 1", "Toggle Zoom Stage 2", ...). Pressing a stage's
-hotkey while idle zooms into that stage; pressing it again returns to idle.
-Pressing a *different* stage's hotkey while one is already active switches
-directly to the new stage without passing back through idle.
+1. Right-click your webcam source → **Filters**.
+2. Add an **Effect Filter → ZoomSync**.
+3. In the filter settings:
+   - Set **Number of Zoom Stages** and open each **Stage** group.
+   - Per stage: **Zoom Factor**, **Transition Duration**, and a centre — either a
+     fixed **Zoom Center X/Y**, or **Enable Face Tracking** (premium).
+4. Open **Settings → Hotkeys**, search for **ZoomSync**, and bind a key to
+   **Toggle Zoom Stage 1** (and more stages if you use them).
+5. While streaming/recording, tap the key to zoom into that stage; tap again to
+   return to Idle. Tapping a *different* stage's key switches straight to it.
 
-Zoom-in and zoom-out transitions can use different easing curves
-("Easing (Zoom In)" / "Easing (Zoom Out)"), each chosen per transition based
-on whether the target zoom factor is above or below the stage you're
-switching from.
+### Idle zoom (hold to adjust)
 
-### Hold-to-adjust Idle zoom
+**Idle** is the resting state. Two extra hotkeys — **Idle Zoom: Increase (hold)**
+and **Idle Zoom: Decrease (hold)** — ramp the Idle zoom between 1.0× and 5.0×
+while held. The value is saved with the scene.
 
-Two additional hotkeys — "Idle Zoom: Increase (hold)" and "Idle Zoom:
-Decrease (hold)" — ramp the Idle zoom factor up/down for as long as they're
-held, clamped between 1.0x and 5.0x. The adjusted value is saved back to the
-filter's settings when the key is released, so it persists across restarts.
+### Easing
 
-See `CLAUDE.md` for build/deploy instructions and architecture details.
+**Easing (Zoom In)** / **Easing (Zoom Out)** choose the acceleration curve. The
+right one is applied automatically per transition depending on whether you are
+zooming in or out.
 
-## Supported Build Environments
+## Free vs. premium
 
-| Platform  | Tool   |
-|-----------|--------|
-| Windows   | Visual Studio 17 2022 |
-| macOS     | XCode 16.0 |
-| Windows, macOS  | CMake 3.30.5 |
-| Ubuntu 24.04 | CMake 3.28.3 |
-| Ubuntu 24.04 | `ninja-build` |
-| Ubuntu 24.04 | `pkg-config`
-| Ubuntu 24.04 | `build-essential` |
+| | Free | Premium |
+|---|---|---|
+| Smooth hotkey zoom, up to 8 stages, easing, idle hold-adjust | ✅ | ✅ |
+| Automatic face tracking (auto-centre on face) | — | ✅ |
 
-## Quick Start
+## Feedback / bugs
 
-An absolute bare-bones [Quick Start Guide](https://github.com/obsproject/obs-plugintemplate/wiki/Quick-Start-Guide) is available in the wiki.
+Please report issues at
+<https://github.com/aaroniusdersiebte/ZoomSync/issues> and attach your OBS
+log (**Help → Log Files → Upload Current Log**).
 
-## Documentation
+## License
 
-All documentation can be found in the [Plugin Template Wiki](https://github.com/obsproject/obs-plugintemplate/wiki).
+ZoomSync is licensed under **GPL v2.0 or later** (see [`LICENSE`](LICENSE)).
+Complete corresponding source is in this repository. Third-party components and
+their licenses are listed in [`THIRD_PARTY_LICENSES.md`](THIRD_PARTY_LICENSES.md).
 
-Suggested reading to get up and running:
+## Building from source
 
-* [Getting started](https://github.com/obsproject/obs-plugintemplate/wiki/Getting-Started)
-* [Build system requirements](https://github.com/obsproject/obs-plugintemplate/wiki/Build-System-Requirements)
-* [Build system options](https://github.com/obsproject/obs-plugintemplate/wiki/CMake-Build-System-Options)
+Windows-only, MSVC. See [`CLAUDE.md`](CLAUDE.md) for the full toolchain and
+commands. In short (from the repo root, Visual Studio 2022 + a bootstrapped
+`vcpkg/`):
 
-## GitHub Actions & CI
+```powershell
+cmake --preset windows-x64        # premium
+cmake --build --preset windows-x64
 
-Default GitHub Actions workflows are available for the following repository actions:
+cmake --preset windows-x64-free   # free
+cmake --build --preset windows-x64-free
+```
 
-* `push`: Run for commits or tags pushed to `master` or `main` branches.
-* `pr-pull`: Run when a Pull Request has been pushed or synchronized.
-* `dispatch`: Run when triggered by the workflow dispatch in GitHub's user interface.
-* `build-project`: Builds the actual project and is triggered by other workflows.
-* `check-format`: Checks CMake and plugin source code formatting and is triggered by other workflows.
+Installers are built from `installer/windows/*.iss` with Inno Setup:
 
-The workflows make use of GitHub repository actions (contained in `.github/actions`) and build scripts (contained in `.github/scripts`) which are not needed for local development, but might need to be adjusted if additional/different steps are required to build the plugin.
-
-### Retrieving build artifacts
-
-Successful builds on GitHub Actions will produce build artifacts that can be downloaded for testing. These artifacts are commonly simple archives and will not contain package installers or installation programs.
-
-### Building a Release
-
-To create a release, an appropriately named tag needs to be pushed to the `main`/`master` branch using semantic versioning (e.g., `12.3.4`, `23.4.5-beta2`). A draft release will be created on the associated repository with generated installer packages or installation programs attached as release artifacts.
-
-## Signing and Notarizing on macOS
-
-Basic concepts of codesigning and notarization on macOS are explained in the correspodning [Wiki article](https://github.com/obsproject/obs-plugintemplate/wiki/Codesigning-On-macOS) which has a specific section for the [GitHub Actions setup](https://github.com/obsproject/obs-plugintemplate/wiki/Codesigning-On-macOS#setting-up-code-signing-for-github-actions).
+```powershell
+iscc /DMyAppVersion=1.0.0 installer\windows\zoomsync.iss
+iscc /DMyAppVersion=1.0.0 installer\windows\zoomsync-free.iss
+```

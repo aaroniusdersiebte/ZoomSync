@@ -30,6 +30,7 @@ struct zoom_filter_data {
 	gs_eparam_t *param_center = nullptr;
 	gs_eparam_t *param_half_size = nullptr;
 
+#ifndef ZOOMSYNC_FREE_BUILD
 	gs_texrender_t *detect_texrender = nullptr;
 	gs_stagesurf_t *detect_stagesurface[2] = {};
 	int detect_stage_index = 0;
@@ -39,6 +40,7 @@ struct zoom_filter_data {
 	uint64_t last_detect_time_ns = 0;
 
 	std::unique_ptr<FaceTracker> tracker;
+#endif
 
 	/* settings */
 	ZoomStage idle_stage;

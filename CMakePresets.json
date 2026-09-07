@@ -61,7 +61,8 @@
       "warnings": {"dev": true, "deprecated": true},
       "toolchainFile": "${sourceDir}/vcpkg/scripts/buildsystems/vcpkg.cmake",
       "cacheVariables": {
-        "VCPKG_TARGET_TRIPLET": "x64-windows"
+        "VCPKG_TARGET_TRIPLET": "x64-windows",
+        "VCPKG_MANIFEST_FEATURES": "face-tracking"
       }
     },
     {
@@ -71,6 +72,17 @@
       "description": "Build for Windows x64 on CI",
       "cacheVariables": {
         "CMAKE_COMPILE_WARNING_AS_ERROR": true
+      }
+    },
+    {
+      "name": "windows-x64-free",
+      "inherits": ["windows-x64"],
+      "displayName": "Windows x64 (Free)",
+      "description": "Build the free variant (no face tracking, no OpenCV) for Windows x64",
+      "binaryDir": "${sourceDir}/build_x64_free",
+      "cacheVariables": {
+        "ZOOMSYNC_FREE_BUILD": true,
+        "VCPKG_MANIFEST_FEATURES": ""
       }
     },
     {
@@ -130,6 +142,13 @@
       "configurePreset": "windows-ci-x64",
       "displayName": "Windows x64 CI",
       "description": "Windows CI build for x64 (RelWithDebInfo configuration)",
+      "configuration": "RelWithDebInfo"
+    },
+    {
+      "name": "windows-x64-free",
+      "configurePreset": "windows-x64-free",
+      "displayName": "Windows x64 (Free)",
+      "description": "Windows build for x64, free variant (no face tracking)",
       "configuration": "RelWithDebInfo"
     },
     {

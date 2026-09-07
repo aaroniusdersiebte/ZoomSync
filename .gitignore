@@ -18,8 +18,10 @@ ghflow.bat
 !buildspec.json
 !CMakeLists.txt
 !CMakePresets.json
+!vcpkg.json
 !LICENSE
 !README.md
+!THIRD_PARTY_LICENSES.md
 
 # Exclude lock files
 *.lock.json

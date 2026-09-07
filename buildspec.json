@@ -33,13 +33,13 @@
     },
     "platformConfig": {
         "macos": {
-            "bundleId": "com.aaorn.facecam-zoom"
+            "bundleId": "com.aaronius.zoomsync"
         }
     },
-    "name": "facecam-zoom",
-    "displayName": "Facecam Zoom",
-    "version": "0.1.0",
+    "name": "zoomsync",
+    "displayName": "ZoomSync",
+    "version": "1.0.0",
     "author": "Aaronius",
-    "website": "https://example.com",
+    "website": "https://aaronius.com",
     "email": "herrzockbot@gmail.com"
 }

@@ -1,0 +1,17 @@
+{
+  "name": "zoomsync",
+  "version": "1.0.0",
+  "dependencies": [],
+  "features": {
+    "face-tracking": {
+      "description": "OpenCV-based YuNet face tracking (premium build only)",
+      "dependencies": [
+        {
+          "name": "opencv4",
+          "default-features": false,
+          "features": ["dnn", "calib3d"]
+        }
+      ]
+    }
+  }
+}
