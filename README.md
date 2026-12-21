@@ -17,8 +17,9 @@ OBS Project.
    - **`zoomsync-*-windows-x64-setup.exe`** — full version (with face tracking).
    - **`zoomsync-free-*-windows-x64-setup.exe`** — free version (no face tracking).
    Install **only one** of the two.
-3. The installer auto-detects your OBS folder from the registry. If you use a
-   portable / non-standard OBS install, pick the OBS folder manually when asked
+3. The installer puts the plugin into `%ProgramData%\obs-studio\plugins\<name>\`
+   (OBS 34+ no longer loads plugins from the program folder) and removes an old copy
+   from there. For a portable OBS install, pick the OBS folder manually when asked
    (the one containing `bin\`, `obs-plugins\`, `data\`).
 4. Start OBS. Confirm it loaded: **Help → Log Files → View Current Log**, search
    for `zoomsync`.
